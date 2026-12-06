@@ -289,6 +289,16 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+      - name: Upload the Plan-A boot image
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tb375fc-boot-${{ github.run_id }}
+          path: |
+            out/**/boot/boot.img
+            out/**/boot/boot.json
+          if-no-files-found: warn
+          retention-days: 7
       - name: Summary
         if: always()
         env:
