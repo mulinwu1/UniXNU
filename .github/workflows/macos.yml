@@ -242,7 +242,9 @@ jobs:
           fi
           if [ -f "$RUNNER_TEMP/data.dbr" ]; then args+=(--data-ramdisk "$RUNNER_TEMP/data.dbr"); fi
           if [ "$SKIP_SETUP" = true ]; then args+=(--skip-setup); fi
-          ./unixnu build payload "${args[@]}"
+          # The panic-screen patch reads Mu-Silicium's FrameBufferSerialPortLib/Font.h: point the step at the
+          # checkout the pre-build step leaves in RUNNER_TEMP.
+          ./unixnu build payload --uefi "$RUNNER_TEMP/Mu-Silicium" "${args[@]}"
 
       - name: Repack the boot image with the payload
         id: bootimg_payload
