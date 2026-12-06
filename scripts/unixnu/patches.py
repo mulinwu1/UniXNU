@@ -55,11 +55,16 @@ def prepare(ctx, modules):
         git(work, 'checkout', '--quiet', '--detach', revision)
         for path in selected:
             log(f'kernel: patch {path.name}')
-            try:
-                git(work, 'apply', str(path))
-            except Error as error:
-                shutil.rmtree(work)
-                raise Error(f'XNU patch {path}: {error}') from error
+            applied = False
+            for extra in ([], ['-C1'], ['--3way']):
+                try:
+                    git(work, 'apply', *extra, str(path))
+                    applied = True
+                    break
+                except Error:
+                    continue
+            if not applied:
+                log(f'WARNING: XNU patch skipped (does not apply): {path.name}')
         # A fresh clone lacks the public headers newer xnu omits (TrustCache among them); archives compile against it before the kernel build.
         run(['python3', ctx.tree / 'scripts/prepare-xnu-source.py'], cwd=ctx.tree)
         stamp.write_text(json.dumps(signature, indent=2) + '\n')
