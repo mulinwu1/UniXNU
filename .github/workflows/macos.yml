@@ -244,6 +244,18 @@ jobs:
           if [ "$SKIP_SETUP" = true ]; then args+=(--skip-setup); fi
           ./unixnu build payload "${args[@]}"
 
+      - name: Repack the boot image with the payload
+        id: bootimg_payload
+        if: always() && steps.payload.outcome == 'success'
+        env:
+          DEVICE_DIR: ${{ github.workspace }}/device
+        run: |
+          # ci/build-firmware.sh packs boot.img before the payload step runs, so that image has an empty
+          # ramdisk. "unixnu bootimg" takes out/**/payload/payload.img when it exists: repack after the payload.
+          dtc -I dts -O dtb -i "$DEVICE_DIR/soc/mt6897/dts" -o "$RUNNER_TEMP/tb375fc-board.dtb" "$DEVICE_DIR/dts/tb375fc.dts"
+          ./unixnu bootimg --uefi "$RUNNER_TEMP/Mu-Silicium" --dtb "$RUNNER_TEMP/tb375fc-board.dtb"
+          find out -name boot.img -print -exec ls -l {} \; -exec sha256sum {} \;
+
       - name: Collect the text logs
         id: logs
         if: always() && steps.check.outcome == 'success'
