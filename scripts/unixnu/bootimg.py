@@ -101,9 +101,17 @@ def build(ctx, uefi, fd, dtb, ramdisk=None, output=None):
         compression = str(image.get('kernel_compression', 'gzip')).lower()
         if compression not in ('gzip', 'none'):
             raise Error(f'unsupported kernel_compression: {compression}')
-        kernel = (gzip.compress(combined, mtime=0) if compression == 'gzip' else combined) + tree
-        kernel_path = scratch / (('Image.gz-dtb' if compression == 'gzip' else 'Image-dtb'))
+        kernel_blob = gzip.compress(combined, mtime=0) if compression == 'gzip' else combined
+        # v0/v2 images carry the device tree in their own field; v3/v4 have no
+        # such field, so the tree is appended to the kernel stream instead.
+        separate_dtb = int(image.get('header_version', 0)) < 3
+        kernel = kernel_blob if separate_dtb else kernel_blob + tree
+        kernel_path = scratch / (('Image.gz' if separate_dtb else ('Image.gz-dtb' if compression == 'gzip' else 'Image-dtb')))
         kernel_path.write_bytes(kernel)
+        dtb_path = None
+        if separate_dtb:
+            dtb_path = scratch / 'dtb'
+            dtb_path.write_bytes(tree)
         if ramdisk:
             ramdisk_path = Path(ramdisk)
             if not ramdisk_path.is_file():
@@ -112,11 +120,13 @@ def build(ctx, uefi, fd, dtb, ramdisk=None, output=None):
             ramdisk_path = scratch / 'ramdisk'
             ramdisk_path.write_bytes(b'')
         command = ['python3', mkbootimg, '--kernel', kernel_path, '--ramdisk', ramdisk_path, '-o', out]
+        if dtb_path is not None:
+            command += ['--dtb', str(dtb_path)]
         for key in MKBOOTIMG_FLAGS:
             if key in image:
                 command += [f'--{key}', str(image[key])]
         run(command, capture=True)
-        report = verify(out, combined, tree, ramdisk_path, image, compression)
+        report = verify(out, combined, tree, ramdisk_path, image, compression, separate_dtb)
     report.update(image_sha256=sha256_file(out), image_bytes=out.stat().st_size, fd_sha256=sha256_file(fd),
                   dtb_sha256=sha256_file(dtb), shim_bytes=len(shim), hardware_tested=False)
     (out.parent / 'boot.json').write_text(json.dumps(report, indent=2) + '\n')
@@ -124,7 +134,7 @@ def build(ctx, uefi, fd, dtb, ramdisk=None, output=None):
     return out
 
 
-def verify(path, combined, tree, ramdisk_path, image, compression='gzip'):
+def verify(path, combined, tree, ramdisk_path, image, compression='gzip', separate_dtb=False):
     """Unpack the image and compare every part with its input."""
     data = Path(path).read_bytes()
     if data[:8] != b'ANDROID!':
@@ -152,9 +162,12 @@ def verify(path, combined, tree, ramdisk_path, image, compression='gzip'):
     kernel = data[start:start + kernel_size]
     if compression == 'gzip':
         unpacker = zlib.decompressobj(16 + zlib.MAX_WBITS)
-        if unpacker.decompress(kernel) != combined or not unpacker.eof or unpacker.unused_data != tree:
+        if separate_dtb:
+            if unpacker.decompress(kernel) != combined or not unpacker.eof:
+                raise Error('gzip and firmware do not round-trip')
+        elif unpacker.decompress(kernel) != combined or not unpacker.eof or unpacker.unused_data != tree:
             raise Error('gzip, firmware and appended device tree do not round-trip')
-    elif kernel != combined + tree:
+    elif kernel != (combined if separate_dtb else combined + tree):
         raise Error('firmware and appended device tree do not round-trip')
     if data[ramdisk_start:ramdisk_start + ramdisk_size] != Path(ramdisk_path).read_bytes():
         raise Error('ramdisk bytes differ')
