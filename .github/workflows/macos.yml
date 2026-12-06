@@ -92,6 +92,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          submodules: recursive
 
       - name: Check out the device repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -306,7 +307,7 @@ jobs:
             echo "| payload | ${PAYLOAD:-skipped} |"
             echo
             echo "This workflow only checks that the build works. It publishes text logs (7 days) and no images."
-            xcodebuild -version | head -n 1
+            xcodebuild -version > "$RUNNER_TEMP/xcode.txt" 2>&1 || true; head -n 1 "$RUNNER_TEMP/xcode.txt" || true
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Remove proprietary inputs
