@@ -246,16 +246,17 @@ jobs:
           # checkout the pre-build step leaves in RUNNER_TEMP.
           ./unixnu build payload --uefi "$RUNNER_TEMP/Mu-Silicium" "${args[@]}"
 
-      - name: Repack the boot image with the payload
+      - name: Repack the boot image with the payload (Plan B)
         id: bootimg_payload
         if: always() && steps.payload.outcome == 'success'
         env:
           DEVICE_DIR: ${{ github.workspace }}/device
         run: |
-          # ci/build-firmware.sh packs boot.img before the payload step runs, so that image has an empty
-          # ramdisk. "unixnu bootimg" takes out/**/payload/payload.img when it exists: repack after the payload.
-          dtc -I dts -O dtb -i "$DEVICE_DIR/soc/mt6897/dts" -o "$RUNNER_TEMP/tb375fc-board.dtb" "$DEVICE_DIR/dts/tb375fc.dts"
-          ./unixnu bootimg --uefi "$RUNNER_TEMP/Mu-Silicium" --dtb "$RUNNER_TEMP/tb375fc-board.dtb"
+          # Plan B: this LK does not deliver the boot ramdisk, so the payload FAT volume rides behind
+          # the FD inside the kernel stream (gzip(shim + FD + payload)) and Tb375fcRamDiskDxe reads it
+          # at 0x40800150. The script asserts the shim length, the FD and payload sizes, and unpacks
+          # the image again to verify the stream.
+          bash "$DEVICE_DIR/ci/make-bootimg-fd-payload.sh"
           find out -name boot.img -print -exec ls -l {} \; -exec sha256sum {} \;
 
       - name: Collect the text logs
@@ -303,7 +304,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Upload the Plan-A boot image
+      - name: Upload the boot image (Plan B)
         if: always()
         uses: actions/upload-artifact@v4
         with:
