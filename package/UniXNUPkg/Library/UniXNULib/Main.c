@@ -152,8 +152,7 @@ UniXNUHaltMarks (
 #define HK_RING_DATA   12U
 #define HK_RING_SIG    0x43474244U   /* "DBGC" */
 #define HK_RING_COPY   (64U * 1024U) /* window kept in RAM */
-#define HK_DUMP_TAIL   1200U
-#define HK_DUMP_CTX    2600U
+#define HK_DUMP_CTX    1400U
 
 STATIC
 VOID
@@ -235,7 +234,7 @@ UniXNURingCopy (
 
 STATIC
 UINT32
-UniXNURingFind (
+UniXNURingFindLast (
   IN CONST UINT8  *Hay,
   IN UINT32       HayLen,
   IN CONST CHAR8  *Needle
@@ -244,12 +243,14 @@ UniXNURingFind (
   UINT32  Len;
   UINT32  Index;
   UINT32  Hit;
+  UINT32  Last;
 
   Len = (UINT32)AsciiStrLen (Needle);
   if ((Len == 0) || (HayLen < Len)) {
     return MAX_UINT32;
   }
 
+  Last = MAX_UINT32;
   for (Index = 0; Index + Len <= HayLen; Index++) {
     for (Hit = 0; Hit < Len; Hit++) {
       if (Hay[Index + Hit] != (UINT8)Needle[Hit]) {
@@ -258,11 +259,11 @@ UniXNURingFind (
     }
 
     if (Hit == Len) {
-      return Index;
+      Last = Index;
     }
   }
 
-  return MAX_UINT32;
+  return Last;
 }
 
 STATIC
@@ -295,32 +296,30 @@ UniXNUDumpKernelLog (
     return;
   }
 
-  Found = UniXNURingFind (Copy, Window, "Recursive exception");
-  if ((Found == MAX_UINT32) && (UniXNURingFind (Copy, Window, "[HAKIOS-XNU] panic") == MAX_UINT32)) {
+  //
+  // The kernel never reaches its panic funnel here: the ring only carries the
+  // early markers (hakios_early_mark/hakios_mark, "[HAKIOS-XNU] K1.."), which is
+  // exactly what we want to see - the last marker names the step the kernel did
+  // not get past. An empty ring (no kernel text at all) booted normally.
+  //
+  Found = UniXNURingFindLast (Copy, Window, "[HAKIOS-XNU]");
+  if (Found == MAX_UINT32) {
     FreePool (Copy);
     return;
   }
 
   UniXNUConsolePrint (
-    (CONST UINT8 *)"\r\n==== XNU console ring, tail ====\r\n",
-    sizeof ("\r\n==== XNU console ring, tail ====\r\n") - 1
+    (CONST UINT8 *)"\r\n==== XNU ramoops ring, from the last kernel marker ====\r\n",
+    sizeof ("\r\n==== XNU ramoops ring, from the last kernel marker ====\r\n") - 1
     );
-  Offset = (Window < HK_DUMP_TAIL) ? 0 : (Window - HK_DUMP_TAIL);
-  UniXNUConsolePrint (Copy + Offset, Window - Offset);
 
-  if (Found != MAX_UINT32) {
-    UniXNUConsolePrint (
-      (CONST UINT8 *)"\r\n==== before the first CPU dump loop ====\r\n",
-      sizeof ("\r\n==== before the first CPU dump loop ====\r\n") - 1
-      );
-    Offset = (Found < 1400) ? 0 : (Found - 1400);
-    Len    = Window - Offset;
-    if (Len > HK_DUMP_CTX) {
-      Len = HK_DUMP_CTX;
-    }
-
-    UniXNUConsolePrint (Copy + Offset, Len);
+  Offset = (Found < 40) ? 0 : (Found - 40);
+  Len    = Window - Offset;
+  if (Len > HK_DUMP_CTX) {
+    Len = HK_DUMP_CTX;
   }
+
+  UniXNUConsolePrint (Copy + Offset, Len);
 
   FreePool (Copy);
 
