@@ -28,25 +28,41 @@
 #define UNIXNU_MARK_BASE    0xFD619000ULL
 #define UNIXNU_MARK_WIDTH   2944U
 #define UNIXNU_MARK_ROWS    12U
-#define UNIXNU_MARK_TOP     1792U   /* bottom 48 rows of 1840: away from the console */
+#define UNIXNU_MARK_TOP     1780U   /* bottom 60 rows of 1840: away from the console */
+#define UNIXNU_MARK_STAGES  5U
 
+STATIC CONST UINT32  mMarkColors[UNIXNU_MARK_STAGES] = {
+  0xFF0000FF,   /* stage 0: entry               red    */
+  0xFF00FFFF,   /* stage 1: device tree ready   yellow */
+  0xFF00FF00,   /* stage 2: loader protocol     green  */
+  0xFFFF0000,   /* stage 3: before Loader->Boot blue   */
+  0xFFFFFFFF    /* stage 4: Loader->Boot back   white  */
+};
+
+//
+// Repaint every band up to Stage, not just the new one: the firmware console
+// clears the panel when it takes the screen back, which wipes the bands drawn
+// before that point.
+//
 STATIC
 VOID
 UniXNUMark (
-  IN UINTN   Stage,
-  IN UINT32  Color
+  IN UINTN  Stage
   )
 {
   volatile UINT32  *Pixel;
+  UINTN            Band;
   UINTN            Index;
   UINTN            Count;
 
-  Pixel = (volatile UINT32 *)(UINTN)(UNIXNU_MARK_BASE +
-                                     (UINT64)(UNIXNU_MARK_TOP + Stage * UNIXNU_MARK_ROWS) *
-                                     UNIXNU_MARK_WIDTH * sizeof (UINT32));
-  Count = (UINTN)UNIXNU_MARK_ROWS * UNIXNU_MARK_WIDTH;
-  for (Index = 0; Index < Count; Index++) {
-    Pixel[Index] = Color;
+  for (Band = 0; (Band <= Stage) && (Band < UNIXNU_MARK_STAGES); Band++) {
+    Pixel = (volatile UINT32 *)(UINTN)(UNIXNU_MARK_BASE +
+                                       (UINT64)(UNIXNU_MARK_TOP + Band * UNIXNU_MARK_ROWS) *
+                                       UNIXNU_MARK_WIDTH * sizeof (UINT32));
+    Count = (UINTN)UNIXNU_MARK_ROWS * UNIXNU_MARK_WIDTH;
+    for (Index = 0; Index < Count; Index++) {
+      Pixel[Index] = mMarkColors[Band];
+    }
   }
 }
 
@@ -101,7 +117,7 @@ RunXnu (
     return EFI_UNSUPPORTED;
   }
 
-  UniXNUMark (2, 0xFF00FF00);
+  UniXNUMark (2);
 
   if (((Loader->Revision != UNIXNU_LOADER_REVISION_1) &&
        (Loader->Revision != UNIXNU_LOADER_REVISION)) || (Loader->Boot == NULL))
@@ -132,9 +148,9 @@ RunXnu (
   Request.Kexts          = Kexts;
   Request.KextCount      = KextCount;
   UniXNULog ("xnu: handing off %u staged kext(s) to loader", (UINT32)KextCount);
-  UniXNUMark (3, 0xFFFF0000);
+  UniXNUMark (3);
   Status = Loader->Boot (Loader, &Request);
-  UniXNUMark (4, 0xFFFFFFFF);
+  UniXNUMark (4);
   UniXNUFreeKexts (Kexts, KextCount);
   return Status;
 }
@@ -160,7 +176,7 @@ UniXNUBootEntry (
   VOID                       *FirmwareFdt;
 
   UniXNULog ("boot: entry '%a' (%s)", (Entry->Id != NULL) ? Entry->Id : "?", Entry->Title);
-  UniXNUMark (0, 0xFF0000FF);
+  UniXNUMark (0);
 
   if (Entry->KextConfigError) {
     UniXNULog ("kext: invalid entry configuration; boot refused");
@@ -188,7 +204,7 @@ UniXNUBootEntry (
     return Status;
   }
 
-  UniXNUMark (1, 0xFF00FFFF);
+  UniXNUMark (1);
 
   if (Entry->Initrd != NULL) {
     Status = UniXNUReadFile (Entry->Volume, Entry->Initrd, &Initrd, &InitrdSize);

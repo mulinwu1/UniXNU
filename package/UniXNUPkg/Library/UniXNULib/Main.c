@@ -11,6 +11,39 @@
 
 STATIC EFI_SERIAL_IO_PROTOCOL  *mSerial;
 
+//
+// Bring-up: paint the entry's return status as six blocks in the scanned frame
+// (0xFD619000), bit 0 leftmost, 300 x 24 pixels each at y 1680. EFI error
+// codes are 1..33, so six bits identify them. The console clears the panel
+// once it takes the screen back, so this is redrawn after the entry returns.
+//
+STATIC
+VOID
+UniXNUStatusBlocks (
+  IN EFI_STATUS  Status
+  )
+{
+  volatile UINT32  *Pixel;
+  UINTN            Bit;
+  UINTN            Row;
+  UINTN            Column;
+
+  for (Bit = 0; Bit < 6; Bit++) {
+    if ((Status & ((UINTN)1 << Bit)) == 0) {
+      continue;
+    }
+
+    for (Row = 0; Row < 24; Row++) {
+      Pixel = (volatile UINT32 *)(UINTN)(0xFD619000ULL +
+                                         (UINT64)(1680 + Row) * 2944 * sizeof (UINT32) +
+                                         (UINT64)Bit * 400 * sizeof (UINT32));
+      for (Column = 0; Column < 300; Column++) {
+        Pixel[Column] = 0xFFFF00FF;
+      }
+    }
+  }
+}
+
 VOID
 UniXNULogInit (
   VOID
@@ -155,6 +188,7 @@ UniXNURun (
     }
 
     Status = UniXNUBootEntry (ImageHandle, &Config, &BootCopy);
+    UniXNUStatusBlocks (Status);
     if ((Entry->Type == UniXNUEntryAction) && (Entry->Action == UniXNUActionExit)) {
       return EFI_SUCCESS;
     }
