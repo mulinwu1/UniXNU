@@ -10,6 +10,46 @@
 #include <Guid/Fdt.h>
 #include <Protocol/UniXNULoader.h>
 
+//
+// Panel progress beacons (bring-up only).
+//
+// The UniXNU UI draws into the GOP framebuffer the vendor LK reports
+// (0xFC16F000), but this panel scans frame 1 at 0xFD619000 - the buffer the
+// firmware console (FrameBufferSerialPortLib) writes. So the menu is invisible
+// and every log line after the panel is yielded is lost. A coloured band in
+// that scanned frame is the only progress channel left:
+//
+//   stage 0  UniXNUBootEntry entered          red
+//   stage 1  device tree prepared             yellow
+//   stage 2  loader protocol found            green
+//   stage 3  about to call Loader->Boot       blue
+//   stage 4  Loader->Boot returned            white
+//
+#define UNIXNU_MARK_BASE    0xFD619000ULL
+#define UNIXNU_MARK_WIDTH   2944U
+#define UNIXNU_MARK_ROWS    12U
+#define UNIXNU_MARK_TOP     1792U   /* bottom 48 rows of 1840: away from the console */
+
+STATIC
+VOID
+UniXNUMark (
+  IN UINTN   Stage,
+  IN UINT32  Color
+  )
+{
+  volatile UINT32  *Pixel;
+  UINTN            Index;
+  UINTN            Count;
+
+  Pixel = (volatile UINT32 *)(UINTN)(UNIXNU_MARK_BASE +
+                                     (UINT64)(UNIXNU_MARK_TOP + Stage * UNIXNU_MARK_ROWS) *
+                                     UNIXNU_MARK_WIDTH * sizeof (UINT32));
+  Count = (UINTN)UNIXNU_MARK_ROWS * UNIXNU_MARK_WIDTH;
+  for (Index = 0; Index < Count; Index++) {
+    Pixel[Index] = Color;
+  }
+}
+
 STATIC
 EFI_STATUS
 RunAction (
@@ -61,6 +101,8 @@ RunXnu (
     return EFI_UNSUPPORTED;
   }
 
+  UniXNUMark (2, 0xFF00FF00);
+
   if (((Loader->Revision != UNIXNU_LOADER_REVISION_1) &&
        (Loader->Revision != UNIXNU_LOADER_REVISION)) || (Loader->Boot == NULL))
   {
@@ -90,7 +132,9 @@ RunXnu (
   Request.Kexts          = Kexts;
   Request.KextCount      = KextCount;
   UniXNULog ("xnu: handing off %u staged kext(s) to loader", (UINT32)KextCount);
+  UniXNUMark (3, 0xFFFF0000);
   Status = Loader->Boot (Loader, &Request);
+  UniXNUMark (4, 0xFFFFFFFF);
   UniXNUFreeKexts (Kexts, KextCount);
   return Status;
 }
@@ -116,6 +160,7 @@ UniXNUBootEntry (
   VOID                       *FirmwareFdt;
 
   UniXNULog ("boot: entry '%a' (%s)", (Entry->Id != NULL) ? Entry->Id : "?", Entry->Title);
+  UniXNUMark (0, 0xFF0000FF);
 
   if (Entry->KextConfigError) {
     UniXNULog ("kext: invalid entry configuration; boot refused");
@@ -142,6 +187,8 @@ UniXNUBootEntry (
   if (EFI_ERROR (Status)) {
     return Status;
   }
+
+  UniXNUMark (1, 0xFF00FFFF);
 
   if (Entry->Initrd != NULL) {
     Status = UniXNUReadFile (Entry->Volume, Entry->Initrd, &Initrd, &InitrdSize);
