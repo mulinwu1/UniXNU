@@ -31,6 +31,13 @@
 #define UNIXNU_MARK_TOP     1780U   /* bottom 60 rows of 1840: away from the console */
 #define UNIXNU_MARK_STAGES  5U
 
+//
+// Hardware watchdog armed just before the hand-off (see RunXnu): TOPRGU at
+// 0x1C00A000, the MT6897 address the kernel patch and the preloader use.
+//
+#define TB375FC_TOPRGU_BASE  0x1C00A000ULL
+#define TB375FC_WDT_SECONDS  20U
+
 STATIC CONST UINT32  mMarkColors[UNIXNU_MARK_STAGES] = {
   0xFF0000FF,   /* stage 0: entry               red    */
   0xFF00FFFF,   /* stage 1: device tree ready   yellow */
@@ -148,6 +155,33 @@ RunXnu (
   Request.Kexts          = Kexts;
   Request.KextCount      = KextCount;
   UniXNULog ("xnu: handing off %u staged kext(s) to loader", (UINT32)KextCount);
+
+  //
+  // Bring-up (2026-12-12, Plan B): arm TOPRGU before the hand-off.
+  //
+  // XNU can end in a fault that is taken by the firmware's own exception
+  // vectors, and their CPU-state dump then faults again: the guard prints one
+  // line and deadloops. Nothing in software ever resets the SoC from there (the
+  // kernel's panic funnel is never reached), so the ramoops ring with the log
+  // dies with the next cold boot. A hardware watchdog armed here keeps counting
+  // across the jump - the kernel runs with hakios-wdt=0 and therefore never
+  // kicks it - so a hang still ends in a WARM reset, DRAM keeps the ring, and
+  // UniXNUDumpKernelLog prints it on the next start.
+  //
+  // Register values are the kernel patch's (hakios-ramoops-console.patch
+  // hk_kick/hk_backstop) and the preloader's: MODE key|0x7d, LENGTH 64 ticks
+  // per second, RESTART 0x1971.
+  //
+  {
+    volatile UINT32  *Wdt;
+
+    Wdt    = (volatile UINT32 *)(UINTN)TB375FC_TOPRGU_BASE;
+    Wdt[1] = ((TB375FC_WDT_SECONDS * 64U) << 5) | 0x8U;
+    Wdt[2] = 0x1971U;
+    Wdt[0] = 0x2200007DU;
+    UniXNULog ("boot: TOPRGU armed for %u s, never kicked", TB375FC_WDT_SECONDS);
+  }
+
   UniXNUMark (3);
   Status = Loader->Boot (Loader, &Request);
   UniXNUMark (4);
