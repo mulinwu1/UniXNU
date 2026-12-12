@@ -7,6 +7,8 @@
 
 #include "Internal.h"
 
+#include <Library/SerialPortLib.h>
+
 #include <Guid/Fdt.h>
 #include <Protocol/UniXNULoader.h>
 
@@ -37,6 +39,14 @@
 //
 #define TB375FC_TOPRGU_BASE  0x1C00A000ULL
 #define TB375FC_WDT_SECONDS  20U
+
+//
+// The Linux ramoops PMSG ring the firmware log and Entry.S's K0a/K0b markers go
+// to (DBGC header: sig, start, size, then data).
+//
+#define TB375FC_RING_PA     0x480f0000ULL
+#define TB375FC_RING_BYTES  0x80000U
+#define TB375FC_RING_SIG    0x43474244U
 
 STATIC CONST UINT32  mMarkColors[UNIXNU_MARK_STAGES] = {
   0xFF0000FF,   /* stage 0: entry               red    */
@@ -180,6 +190,58 @@ RunXnu (
     Wdt[2] = 0x1971U;
     Wdt[0] = 0x2200007DU;
     UniXNULog ("boot: TOPRGU armed for %u s, never kicked", TB375FC_WDT_SECONDS);
+  }
+
+  //
+  // Bring-up (2026-12-13): the ring's state and its tail, on the last lines before
+  // the hand-off, where they stay on the panel.
+  //
+  // Entry.S writes "[HAKIOS-DB] K0a" right before the MMU goes off and
+  // "[HAKIOS-DB] K0b" right before `br x1`, so the tail of the previous boot's
+  // ring says how far the hand-off got: K0b present = the kernel entry was
+  // branched to; only K0a = the MMU-off tail never ran.
+  //
+  {
+    volatile UINT32  *Ring;
+    CHAR8            Probe[300];
+    UINTN            ProbeLength;
+    CHAR8            Tail[240];
+    UINT32           At;
+    UINT32           Size;
+    UINT32           Cap;
+    UINT32           Length;
+    UINT32           Position;
+    UINT32           Index;
+    UINT8            Byte;
+
+    Ring         = (volatile UINT32 *)(UINTN)TB375FC_RING_PA;
+    ProbeLength  = AsciiSPrint (
+                     Probe,
+                     sizeof (Probe),
+                     "UNIXNU-RING sig=%08x at=%08x size=%08x\r\n",
+                     Ring[0],
+                     Ring[1],
+                     Ring[2]
+                     );
+    SerialPortWrite ((UINT8 *)Probe, ProbeLength);
+
+    At  = Ring[1];
+    Size = Ring[2];
+    Cap = (UINT32)TB375FC_RING_BYTES - 12U;
+    if ((Ring[0] == TB375FC_RING_SIG) && (At < Cap) && (Size <= Cap) && (Size > 0)) {
+      Length   = (Size < 220U) ? Size : 220U;
+      Position = (At + Cap - Length) % Cap;
+      for (Index = 0; Index < Length; Index++) {
+        Byte         = *(volatile UINT8 *)(UINTN)(TB375FC_RING_PA + 12U + Position);
+        Tail[Index] = ((Byte >= 32) && (Byte < 127)) ? (CHAR8)Byte : '.';
+        Position    = (Position + 1U == Cap) ? 0U : Position + 1U;
+      }
+
+      Tail[Length] = 0;
+      SerialPortWrite ((UINT8 *)"UNIXNU-RING tail: ", 18);
+      SerialPortWrite ((UINT8 *)Tail, Length);
+      SerialPortWrite ((UINT8 *)"\r\n", 2);
+    }
   }
 
   UniXNUMark (3);
