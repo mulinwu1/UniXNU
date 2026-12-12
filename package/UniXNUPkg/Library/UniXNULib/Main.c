@@ -12,21 +12,35 @@
 STATIC EFI_SERIAL_IO_PROTOCOL  *mSerial;
 
 //
-// Bring-up: paint the entry's return status as six blocks in the scanned frame
-// (0xFD619000), bit 0 leftmost, 300 x 24 pixels each at y 1680. EFI error
-// codes are 1..33, so six bits identify them. The console clears the panel
-// once it takes the screen back, so this is redrawn after the entry returns.
+// Bring-up: freeze the panel with the boot outcome.
+//
+// Paints the five stage bands and six status blocks into the scanned frame
+// (0xFD619000) and then never returns, so the picture cannot be overwritten by
+// the console or the next menu pass. Status bits are drawn bit 0 leftmost
+// (EFI error codes are 1..33, so six bits identify them).
 //
 STATIC
 VOID
-UniXNUStatusBlocks (
+UniXNUHaltMarks (
   IN EFI_STATUS  Status
   )
 {
-  volatile UINT32  *Pixel;
-  UINTN            Bit;
-  UINTN            Row;
-  UINTN            Column;
+  volatile UINT32       *Pixel;
+  UINTN                 Band;
+  UINTN                 Bit;
+  UINTN                 Row;
+  UINTN                 Column;
+  STATIC CONST UINT32   Colors[5] = { 0xFF0000FF, 0xFF00FFFF, 0xFF00FF00, 0xFFFF0000, 0xFFFFFFFF };
+
+  for (Band = 0; Band < 5; Band++) {
+    for (Row = 0; Row < 12; Row++) {
+      Pixel = (volatile UINT32 *)(UINTN)(0xFD619000ULL +
+                                         (UINT64)(1780 + Band * 12 + Row) * 2944 * sizeof (UINT32));
+      for (Column = 0; Column < 2944; Column++) {
+        Pixel[Column] = Colors[Band];
+      }
+    }
+  }
 
   for (Bit = 0; Bit < 6; Bit++) {
     if ((Status & ((UINTN)1 << Bit)) == 0) {
@@ -41,6 +55,10 @@ UniXNUStatusBlocks (
         Pixel[Column] = 0xFFFF00FF;
       }
     }
+  }
+
+  for ( ; ;) {
+    gBS->Stall (1000000);
   }
 }
 
@@ -188,7 +206,7 @@ UniXNURun (
     }
 
     Status = UniXNUBootEntry (ImageHandle, &Config, &BootCopy);
-    UniXNUStatusBlocks (Status);
+    UniXNUHaltMarks (Status);
     if ((Entry->Type == UniXNUEntryAction) && (Entry->Action == UniXNUActionExit)) {
       return EFI_SUCCESS;
     }
