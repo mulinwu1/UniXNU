@@ -232,40 +232,6 @@ UniXNURingCopy (
 }
 
 STATIC
-UINT32
-UniXNURingFindLast (
-  IN CONST UINT8  *Hay,
-  IN UINT32       HayLen,
-  IN CONST CHAR8  *Needle
-  )
-{
-  UINT32  Len;
-  UINT32  Index;
-  UINT32  Hit;
-  UINT32  Last;
-
-  Len = (UINT32)AsciiStrLen (Needle);
-  if ((Len == 0) || (HayLen < Len)) {
-    return MAX_UINT32;
-  }
-
-  Last = MAX_UINT32;
-  for (Index = 0; Index + Len <= HayLen; Index++) {
-    for (Hit = 0; Hit < Len; Hit++) {
-      if (Hay[Index + Hit] != (UINT8)Needle[Hit]) {
-        break;
-      }
-    }
-
-    if (Hit == Len) {
-      Last = Index;
-    }
-  }
-
-  return Last;
-}
-
-STATIC
 VOID
 UniXNUDumpKernelLog (
   VOID
@@ -277,7 +243,6 @@ UniXNUDumpKernelLog (
   UINT32           Cap;
   UINT32           Window;
   UINT32           Offset;
-  UINT32           Found;
   UINT32           Len;
   UINT8            *Copy;
 
@@ -303,13 +268,12 @@ UniXNUDumpKernelLog (
   }
 
   //
-  // The kernel never reaches its panic funnel here: the ring only carries the
-  // early markers (hakios_early_mark/hakios_mark, "[HAKIOS-XNU] K1.."), which is
-  // exactly what we want to see - the last marker names the step the kernel did
-  // not get past. An empty ring (no kernel text at all) booted normally.
+  // The kernel's own patch series does not apply to xnu-10063.141.1 (it wants
+  // boot_progress, which this tree does not have), so the ring only ever holds
+  // the firmware's log. That is still the log that matters: it ends right where
+  // the hand-off dies.
   //
-  Found = UniXNURingFindLast (Copy, Window, "[HAKIOS-XNU]");
-  if (Found == MAX_UINT32) {
+  if (Size < 128) {
     FreePool (Copy);
     return;
   }
@@ -317,15 +281,12 @@ UniXNUDumpKernelLog (
   UniXNUFillRect (0, 1716, UNIXNU_PANEL_WIDTH, 20, 0xFF00FF00);
 
   UniXNUConsolePrint (
-    (CONST UINT8 *)"\r\n==== XNU ramoops ring, from the last kernel marker ====\r\n",
-    sizeof ("\r\n==== XNU ramoops ring, from the last kernel marker ====\r\n") - 1
+    (CONST UINT8 *)"\r\n==== firmware ramoops ring, tail (what ran before the jump) ====\r\n",
+    sizeof ("\r\n==== firmware ramoops ring, tail (what ran before the jump) ====\r\n") - 1
     );
 
-  Offset = (Found < 40) ? 0 : (Found - 40);
+  Offset = (Window < HK_DUMP_CTX) ? 0 : (Window - HK_DUMP_CTX);
   Len    = Window - Offset;
-  if (Len > HK_DUMP_CTX) {
-    Len = HK_DUMP_CTX;
-  }
 
   UniXNUConsolePrint (Copy + Offset, Len);
 
