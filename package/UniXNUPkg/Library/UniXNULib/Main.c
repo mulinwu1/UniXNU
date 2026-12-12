@@ -7,6 +7,7 @@
 
 #include "Internal.h"
 
+#include <Library/MemoryAllocationLib.h>
 #include <Protocol/SerialIo.h>
 
 STATIC EFI_SERIAL_IO_PROTOCOL  *mSerial;
@@ -24,6 +25,15 @@ STATIC EFI_SERIAL_IO_PROTOCOL  *mSerial;
 #define UNIXNU_PANEL_WIDTH  2944U
 #define UNIXNU_PANEL_ROWS   1840U
 
+//
+// Two frames, because the panel switches between them: LK leaves its logo in
+// frame 0 (0xFC16F000, the base the GOP reports) and the firmware console
+// writes frame 1 (0xFD619000). Measured 2026-12-12: the marks appeared and
+// then the panel went back to the logo frame, so painting both keeps the
+// evidence visible whichever frame is scanned.
+//
+STATIC CONST UINT64  mPanelBases[2] = { 0xFC16F000ULL, 0xFD619000ULL };
+
 STATIC
 VOID
 UniXNUFillRect (
@@ -35,6 +45,7 @@ UniXNUFillRect (
   )
 {
   volatile UINT32  *Row;
+  UINTN            Frame;
   UINTN            Line;
   UINTN            Column;
 
@@ -42,12 +53,14 @@ UniXNUFillRect (
     return;
   }
 
-  for (Line = 0; (Line < Height) && ((Y + Line) < UNIXNU_PANEL_ROWS); Line++) {
-    Row = (volatile UINT32 *)(UINTN)(UNIXNU_PANEL_BASE +
-                                     (UINT64)(Y + Line) * UNIXNU_PANEL_WIDTH * sizeof (UINT32) +
-                                     (UINT64)X * sizeof (UINT32));
-    for (Column = 0; (Column < Width) && ((X + Column) < UNIXNU_PANEL_WIDTH); Column++) {
-      Row[Column] = Color;
+  for (Frame = 0; Frame < 2; Frame++) {
+    for (Line = 0; (Line < Height) && ((Y + Line) < UNIXNU_PANEL_ROWS); Line++) {
+      Row = (volatile UINT32 *)(UINTN)(mPanelBases[Frame] +
+                                       (UINT64)(Y + Line) * UNIXNU_PANEL_WIDTH * sizeof (UINT32) +
+                                       (UINT64)X * sizeof (UINT32));
+      for (Column = 0; (Column < Width) && ((X + Column) < UNIXNU_PANEL_WIDTH); Column++) {
+        Row[Column] = Color;
+      }
     }
   }
 }
@@ -124,6 +137,198 @@ UniXNUHaltMarks (
   }
 }
 
+//
+// Bring-up (2026-12-12, Plan B): the only record of an XNU run that never
+// reaches panic() is the kernel console's copy in the ramoops PMSG ring at
+// physical 0x480f0000 (u32 sig "DBGC", u32 start, u32 size, then the data; the
+// kernel patch hakios-ramoops-console.patch writes it, the firmware log
+// appends to the same ring). An exception that recurses inside the CPU-state
+// dump leaves the panel scrolling that dump and nothing else, so: copy a window
+// of the ring into RAM first (printing appends to the same ring), print it, and
+// stop with the picture on the panel.
+//
+#define HK_RING_PA     0x480f0000ULL
+#define HK_RING_BYTES  0x80000U
+#define HK_RING_DATA   12U
+#define HK_RING_SIG    0x43474244U   /* "DBGC" */
+#define HK_RING_COPY   (64U * 1024U) /* window kept in RAM */
+#define HK_DUMP_TAIL   1200U
+#define HK_DUMP_CTX    2600U
+
+STATIC
+VOID
+UniXNUConsolePrint (
+  IN CONST UINT8  *Text,
+  IN UINTN        Len
+  )
+{
+  CHAR16  Line[130];
+  UINTN   Used;
+  UINTN   Index;
+  UINT8   Ch;
+
+  Used = 0;
+  for (Index = 0; Index < Len; Index++) {
+    Ch = Text[Index];
+    if (Ch == '\n') {
+      Line[Used++] = L'\r';
+      Line[Used++] = L'\n';
+    } else if (Ch == '\t') {
+      Line[Used++] = L' ';
+    } else if ((Ch >= 32) && (Ch < 127)) {
+      Line[Used++] = (CHAR16)Ch;
+    } else {
+      continue;
+    }
+
+    if (Used >= 126) {
+      Line[Used] = 0;
+      gST->ConOut->OutputString (gST->ConOut, Line);
+      Used = 0;
+    }
+  }
+
+  if (Used != 0) {
+    Line[Used] = 0;
+    gST->ConOut->OutputString (gST->ConOut, Line);
+  }
+}
+
+//
+// Copy [Offset, Offset + Len) of the ring into RAM, ring order.
+//
+STATIC
+UINT8 *
+UniXNURingCopy (
+  IN UINT32  At,
+  IN UINT32  Size,
+  IN UINT32  Cap,
+  IN UINT32  Offset,
+  IN UINT32  Len
+  )
+{
+  UINT8   *Copy;
+  UINT32  Pos;
+  UINT32  Index;
+
+  if ((Offset >= Size) || (Len == 0)) {
+    return NULL;
+  }
+
+  if ((Offset + Len) > Size) {
+    Len = Size - Offset;
+  }
+
+  Copy = AllocatePool (Len);
+  if (Copy == NULL) {
+    return NULL;
+  }
+
+  Pos = (At + Cap - Size + Offset) % Cap;   /* oldest byte plus the offset */
+  for (Index = 0; Index < Len; Index++) {
+    Copy[Index] = *(volatile UINT8 *)(UINTN)(HK_RING_PA + HK_RING_DATA + Pos);
+    Pos         = (Pos + 1 == Cap) ? 0 : Pos + 1;
+  }
+
+  return Copy;
+}
+
+STATIC
+UINT32
+UniXNURingFind (
+  IN CONST UINT8  *Hay,
+  IN UINT32       HayLen,
+  IN CONST CHAR8  *Needle
+  )
+{
+  UINT32  Len;
+  UINT32  Index;
+  UINT32  Hit;
+
+  Len = (UINT32)AsciiStrLen (Needle);
+  if ((Len == 0) || (HayLen < Len)) {
+    return MAX_UINT32;
+  }
+
+  for (Index = 0; Index + Len <= HayLen; Index++) {
+    for (Hit = 0; Hit < Len; Hit++) {
+      if (Hay[Index + Hit] != (UINT8)Needle[Hit]) {
+        break;
+      }
+    }
+
+    if (Hit == Len) {
+      return Index;
+    }
+  }
+
+  return MAX_UINT32;
+}
+
+STATIC
+VOID
+UniXNUDumpKernelLog (
+  VOID
+  )
+{
+  volatile UINT32  *Hdr;
+  UINT32           At;
+  UINT32           Size;
+  UINT32           Cap;
+  UINT32           Window;
+  UINT32           Offset;
+  UINT32           Found;
+  UINT32           Len;
+  UINT8            *Copy;
+
+  Hdr  = (volatile UINT32 *)(UINTN)HK_RING_PA;
+  At   = Hdr[1];
+  Size = Hdr[2];
+  Cap  = HK_RING_BYTES - HK_RING_DATA;
+  if ((Hdr[0] != HK_RING_SIG) || (At >= Cap) || (Size > Cap) || (Size < 64)) {
+    return;
+  }
+
+  Window = (Size < HK_RING_COPY) ? Size : HK_RING_COPY;
+  Copy   = UniXNURingCopy (At, Size, Cap, Size - Window, Window);
+  if (Copy == NULL) {
+    return;
+  }
+
+  Found = UniXNURingFind (Copy, Window, "Recursive exception");
+  if ((Found == MAX_UINT32) && (UniXNURingFind (Copy, Window, "[HAKIOS-XNU] panic") == MAX_UINT32)) {
+    FreePool (Copy);
+    return;
+  }
+
+  UniXNUConsolePrint (
+    (CONST UINT8 *)"\r\n==== XNU console ring, tail ====\r\n",
+    sizeof ("\r\n==== XNU console ring, tail ====\r\n") - 1
+    );
+  Offset = (Window < HK_DUMP_TAIL) ? 0 : (Window - HK_DUMP_TAIL);
+  UniXNUConsolePrint (Copy + Offset, Window - Offset);
+
+  if (Found != MAX_UINT32) {
+    UniXNUConsolePrint (
+      (CONST UINT8 *)"\r\n==== before the first CPU dump loop ====\r\n",
+      sizeof ("\r\n==== before the first CPU dump loop ====\r\n") - 1
+      );
+    Offset = (Found < 1400) ? 0 : (Found - 1400);
+    Len    = Window - Offset;
+    if (Len > HK_DUMP_CTX) {
+      Len = HK_DUMP_CTX;
+    }
+
+    UniXNUConsolePrint (Copy + Offset, Len);
+  }
+
+  FreePool (Copy);
+
+  for ( ; ;) {
+    gBS->Stall (1000000);
+  }
+}
+
 VOID
 UniXNULogInit (
   VOID
@@ -179,6 +384,7 @@ UniXNURun (
   // A boot manager waits for people; the 5 minute BDS watchdog does not.
   //
   gBS->SetWatchdogTimer (0, 0, 0, NULL);
+  UniXNUDumpKernelLog ();
   UniXNULogInit ();
   UniXNULog (
     "UniXNU %a starting as %a, firmware %s rev 0x%x",
