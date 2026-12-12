@@ -246,13 +246,6 @@ UniXNUDumpKernelLog (
   UINT32           Len;
   UINT8            *Copy;
 
-  //
-  // The colours are the only reliable channel: the firmware console text may
-  // not reach this panel after the BDS hand-off. White = this code ran at all,
-  // green = the ring gate matched below.
-  //
-  UniXNUFillRect (0, 1690, UNIXNU_PANEL_WIDTH, 20, 0xFFFFFFFF);
-
   Hdr  = (volatile UINT32 *)(UINTN)HK_RING_PA;
   At   = Hdr[1];
   Size = Hdr[2];
@@ -277,8 +270,6 @@ UniXNUDumpKernelLog (
     FreePool (Copy);
     return;
   }
-
-  UniXNUFillRect (0, 1716, UNIXNU_PANEL_WIDTH, 20, 0xFF00FF00);
 
   UniXNUConsolePrint (
     (CONST UINT8 *)"\r\n==== firmware ramoops ring, tail (what ran before the jump) ====\r\n",
@@ -352,6 +343,30 @@ UniXNURun (
   // A boot manager waits for people; the 5 minute BDS watchdog does not.
   //
   gBS->SetWatchdogTimer (0, 0, 0, NULL);
+
+  //
+  // One line through the same channel EDK2's exception dump uses, before any
+  // decision: the ring's own header. sig 43474244 and a size above zero means
+  // the firmware log reaches the ring; anything else means it does not, and no
+  // amount of dumping will ever show a kernel log on this board.
+  //
+  {
+    CHAR8           Probe[128];
+    UINTN           ProbeLength;
+    volatile UINT32 *RingHeader;
+
+    RingHeader  = (volatile UINT32 *)(UINTN)HK_RING_PA;
+    ProbeLength = AsciiSPrint (
+                    Probe,
+                    sizeof (Probe),
+                    "\r\nUNIXNU-RING sig=%08x at=%08x size=%08x\r\n",
+                    RingHeader[0],
+                    RingHeader[1],
+                    RingHeader[2]
+                    );
+    SerialPortWrite ((UINT8 *)Probe, ProbeLength);
+  }
+
   UniXNUDumpKernelLog ();
   UniXNULogInit ();
   UniXNULog (
