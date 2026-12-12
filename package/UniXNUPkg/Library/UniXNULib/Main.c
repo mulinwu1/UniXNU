@@ -283,9 +283,12 @@ UniXNUDumpKernelLog (
 
   FreePool (Copy);
 
-  for ( ; ;) {
-    gBS->Stall (1000000);
-  }
+  //
+  // Diagnostic only: never hold the boot here. The colours and the ring are
+  // printed, then the normal path continues (the capsule experiment needs the
+  // boot to go on).
+  //
+  return;
 }
 
 VOID
