@@ -8,6 +8,7 @@
 #include "Internal.h"
 
 #include <Library/MemoryAllocationLib.h>
+#include <Library/SerialPortLib.h>
 #include <Protocol/SerialIo.h>
 
 STATIC EFI_SERIAL_IO_PROTOCOL  *mSerial;
@@ -161,7 +162,7 @@ UniXNUConsolePrint (
   IN UINTN        Len
   )
 {
-  CHAR16  Line[130];
+  CHAR8   Line[130];
   UINTN   Used;
   UINTN   Index;
   UINT8   Ch;
@@ -170,26 +171,24 @@ UniXNUConsolePrint (
   for (Index = 0; Index < Len; Index++) {
     Ch = Text[Index];
     if (Ch == '\n') {
-      Line[Used++] = L'\r';
-      Line[Used++] = L'\n';
+      Line[Used++] = '\r';
+      Line[Used++] = '\n';
     } else if (Ch == '\t') {
-      Line[Used++] = L' ';
+      Line[Used++] = ' ';
     } else if ((Ch >= 32) && (Ch < 127)) {
-      Line[Used++] = (CHAR16)Ch;
+      Line[Used++] = (CHAR8)Ch;
     } else {
       continue;
     }
 
     if (Used >= 126) {
-      Line[Used] = 0;
-      gST->ConOut->OutputString (gST->ConOut, Line);
+      SerialPortWrite ((UINT8 *)Line, Used);
       Used = 0;
     }
   }
 
   if (Used != 0) {
-    Line[Used] = 0;
-    gST->ConOut->OutputString (gST->ConOut, Line);
+    SerialPortWrite ((UINT8 *)Line, Used);
   }
 }
 
@@ -282,6 +281,13 @@ UniXNUDumpKernelLog (
   UINT32           Len;
   UINT8            *Copy;
 
+  //
+  // The colours are the only reliable channel: the firmware console text may
+  // not reach this panel after the BDS hand-off. White = this code ran at all,
+  // green = the ring gate matched below.
+  //
+  UniXNUFillRect (0, 1690, UNIXNU_PANEL_WIDTH, 20, 0xFFFFFFFF);
+
   Hdr  = (volatile UINT32 *)(UINTN)HK_RING_PA;
   At   = Hdr[1];
   Size = Hdr[2];
@@ -307,6 +313,8 @@ UniXNUDumpKernelLog (
     FreePool (Copy);
     return;
   }
+
+  UniXNUFillRect (0, 1716, UNIXNU_PANEL_WIDTH, 20, 0xFF00FF00);
 
   UniXNUConsolePrint (
     (CONST UINT8 *)"\r\n==== XNU ramoops ring, from the last kernel marker ====\r\n",
