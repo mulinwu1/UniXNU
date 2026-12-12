@@ -14,48 +14,110 @@ STATIC EFI_SERIAL_IO_PROTOCOL  *mSerial;
 //
 // Bring-up: freeze the panel with the boot outcome.
 //
-// Paints the five stage bands and six status blocks into the scanned frame
-// (0xFD619000) and then never returns, so the picture cannot be overwritten by
-// the console or the next menu pass. Status bits are drawn bit 0 leftmost
-// (EFI error codes are 1..33, so six bits identify them).
+// Paints the five stage bands, then the entry's status (low six bits, decimal,
+// two digits) as large seven-segment digits, and then never returns. The panel
+// is the only output this board has once the menu owns it, and the console
+// clears the screen when it takes the panel back, so the picture has to be
+// drawn last and stay.
 //
+#define UNIXNU_PANEL_BASE   0xFD619000ULL
+#define UNIXNU_PANEL_WIDTH  2944U
+#define UNIXNU_PANEL_ROWS   1840U
+
+STATIC
+VOID
+UniXNUFillRect (
+  IN UINTN   X,
+  IN UINTN   Y,
+  IN UINTN   Width,
+  IN UINTN   Height,
+  IN UINT32  Color
+  )
+{
+  volatile UINT32  *Row;
+  UINTN            Line;
+  UINTN            Column;
+
+  if ((X >= UNIXNU_PANEL_WIDTH) || (Y >= UNIXNU_PANEL_ROWS)) {
+    return;
+  }
+
+  for (Line = 0; (Line < Height) && ((Y + Line) < UNIXNU_PANEL_ROWS); Line++) {
+    Row = (volatile UINT32 *)(UINTN)(UNIXNU_PANEL_BASE +
+                                     (UINT64)(Y + Line) * UNIXNU_PANEL_WIDTH * sizeof (UINT32) +
+                                     (UINT64)X * sizeof (UINT32));
+    for (Column = 0; (Column < Width) && ((X + Column) < UNIXNU_PANEL_WIDTH); Column++) {
+      Row[Column] = Color;
+    }
+  }
+}
+
+//
+// Seven-segment digit 0-9. Bits: 0 a (top), 1 b (top right), 2 c (bottom
+// right), 3 d (bottom), 4 e (bottom left), 5 f (top left), 6 g (middle).
+//
+STATIC CONST UINT8  mSegments[10] = {
+  0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F
+};
+
+STATIC
+VOID
+UniXNUSevenSegment (
+  IN UINTN   X,
+  IN UINTN   Y,
+  IN UINTN   Width,
+  IN UINTN   Height,
+  IN UINTN   Thickness,
+  IN UINT8   Segments,
+  IN UINT32  Color
+  )
+{
+  UINTN  Half;
+
+  Half = Height / 2;
+  if ((Segments & 0x01) != 0) {
+    UniXNUFillRect (X + Thickness, Y, Width - 2 * Thickness, Thickness, Color);
+  }
+  if ((Segments & 0x20) != 0) {
+    UniXNUFillRect (X, Y + Thickness, Thickness, Half - Thickness, Color);
+  }
+  if ((Segments & 0x02) != 0) {
+    UniXNUFillRect (X + Width - Thickness, Y + Thickness, Thickness, Half - Thickness, Color);
+  }
+  if ((Segments & 0x40) != 0) {
+    UniXNUFillRect (X + Thickness, Y + Half - Thickness / 2, Width - 2 * Thickness, Thickness, Color);
+  }
+  if ((Segments & 0x10) != 0) {
+    UniXNUFillRect (X, Y + Half, Thickness, Half - Thickness, Color);
+  }
+  if ((Segments & 0x04) != 0) {
+    UniXNUFillRect (X + Width - Thickness, Y + Half, Thickness, Half - Thickness, Color);
+  }
+  if ((Segments & 0x08) != 0) {
+    UniXNUFillRect (X + Thickness, Y + Height - Thickness, Width - 2 * Thickness, Thickness, Color);
+  }
+}
+
 STATIC
 VOID
 UniXNUHaltMarks (
   IN EFI_STATUS  Status
   )
 {
-  volatile UINT32       *Pixel;
-  UINTN                 Band;
-  UINTN                 Bit;
-  UINTN                 Row;
-  UINTN                 Column;
-  STATIC CONST UINT32   Colors[5] = { 0xFF0000FF, 0xFF00FFFF, 0xFF00FF00, 0xFFFF0000, 0xFFFFFFFF };
+  UINTN                Band;
+  UINTN                Value;
+  STATIC CONST UINT32  Colors[5] = { 0xFF0000FF, 0xFF00FFFF, 0xFF00FF00, 0xFFFF0000, 0xFFFFFFFF };
 
   for (Band = 0; Band < 5; Band++) {
-    for (Row = 0; Row < 12; Row++) {
-      Pixel = (volatile UINT32 *)(UINTN)(0xFD619000ULL +
-                                         (UINT64)(1780 + Band * 12 + Row) * 2944 * sizeof (UINT32));
-      for (Column = 0; Column < 2944; Column++) {
-        Pixel[Column] = Colors[Band];
-      }
-    }
+    UniXNUFillRect (0, 1780 + Band * 12, 2944, 12, Colors[Band]);
   }
 
-  for (Bit = 0; Bit < 6; Bit++) {
-    if ((Status & ((UINTN)1 << Bit)) == 0) {
-      continue;
-    }
-
-    for (Row = 0; Row < 24; Row++) {
-      Pixel = (volatile UINT32 *)(UINTN)(0xFD619000ULL +
-                                         (UINT64)(1680 + Row) * 2944 * sizeof (UINT32) +
-                                         (UINT64)Bit * 400 * sizeof (UINT32));
-      for (Column = 0; Column < 300; Column++) {
-        Pixel[Column] = 0xFFFF00FF;
-      }
-    }
-  }
+  //
+  // EFI_STATUS low six bits; the high bit only says "error".
+  //
+  Value = (UINTN)(Status & 0x3F);
+  UniXNUSevenSegment (300, 1250, 240, 400, 34, mSegments[Value / 10], 0xFFFF00FF);
+  UniXNUSevenSegment (600, 1250, 240, 400, 34, mSegments[Value % 10], 0xFFFF00FF);
 
   for ( ; ;) {
     gBS->Stall (1000000);
