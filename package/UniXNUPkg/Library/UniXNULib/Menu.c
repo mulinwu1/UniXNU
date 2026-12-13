@@ -357,8 +357,8 @@ UniXNUMenuRunTools (
   Tools              = *Config;
   Tools.Entries      = Entries;
   Tools.EntryCount   = PluginCount + 1;
-  Tools.DefaultIndex = 0;
-  Tools.Timeout      = -1;
+  Tools.DefaultIndex = 1;
+  Tools.Timeout      = 1;
   Tools.Error[0]     = '\0';
   Tools.Notice[0]    = '\0';
 
