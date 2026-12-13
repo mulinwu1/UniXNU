@@ -246,6 +246,26 @@ jobs:
           # checkout the pre-build step leaves in RUNNER_TEMP.
           ./unixnu build payload --uefi "$RUNNER_TEMP/Mu-Silicium" "${args[@]}"
 
+      - name: Stage the raw firmware volume and payload
+        id: raw
+        if: always() && steps.payload.outcome == 'success'
+        run: |
+          # The Plan A image is assembled from these two files only; the Plan B packer below is not used.
+          mkdir -p out/raw
+          cp "$RUNNER_TEMP/Mu-Silicium/Build/tb375fcPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd" out/raw/SILICIUM_UEFI.fd
+          cp "$(find out -type f -name payload.img -print -quit)" out/raw/payload.img
+          ls -l out/raw
+          sha256sum out/raw/*
+
+      - name: Upload the raw firmware volume and payload
+        if: always() && steps.raw.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tb375fc-fd-payload-${{ github.run_id }}
+          path: out/raw/*
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Repack the boot image with the payload (Plan B)
         id: bootimg_payload
         if: always() && steps.payload.outcome == 'success'
